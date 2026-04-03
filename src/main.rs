@@ -219,7 +219,7 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
         &[gst::MessageType::StateChanged],
     );
 
-    let mut prev_publish: Option<u64> = None;
+    let mut prev_ts: Option<u64> = None;
     let mut frame_count = 0usize;
 
     for msg in MessageStream::new(mapped)? {
@@ -236,23 +236,24 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
             }
         };
 
+        let ts = video.timestamp.as_nanos();
+        let ts = if ts > 0 { ts } else { msg.publish_time };
+
         let mut buffer = gst::Buffer::from_slice(video.data);
         {
             let buffer = buffer.get_mut().context("buffer not writable")?;
 
-            let duration_ns = prev_publish
-                .map(|prev| msg.publish_time.saturating_sub(prev).max(1))
+            let duration_ns = prev_ts
+                .map(|prev| ts.saturating_sub(prev).max(1))
                 .unwrap_or(1_000_000_000 / 30);
-            let pts = gst::ClockTime::from_nseconds(msg.publish_time);
-            buffer.set_pts(pts);
-            buffer.set_dts(pts);
+            buffer.set_pts(gst::ClockTime::from_nseconds(ts));
             buffer.set_duration(gst::ClockTime::from_nseconds(duration_ns));
+            prev_ts = Some(ts);
         }
 
         match appsrc.push_buffer(buffer) {
             Ok(gst::FlowSuccess::Ok) => {
                 frame_count += 1;
-                prev_publish = Some(msg.publish_time);
             }
             Ok(other) => {
                 eprintln!("Unexpected flow return when pushing buffer: {other:?}");
