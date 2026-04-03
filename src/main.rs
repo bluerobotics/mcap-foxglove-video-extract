@@ -197,12 +197,44 @@ fn detect_video_format(mapped: &memmap2::Mmap, topic: &str) -> Result<VideoForma
     Err(anyhow::anyhow!("no video messages found on topic {topic}"))
 }
 
+fn get_average_frame_duration_ns(mapped: &memmap2::Mmap, topic: &str) -> Result<u64> {
+    let mut first_ts: Option<u64> = None;
+    let mut last_ts: Option<u64> = None;
+    let mut count: u64 = 0;
+
+    for msg in MessageStream::new(mapped)? {
+        let msg = msg?;
+        if !(is_video_message(&msg) && msg.channel.topic == topic) {
+            continue;
+        }
+
+        let Ok(video) = decode_compressed_video(msg.data.as_ref()) else {
+            continue;
+        };
+
+        let ts = video.timestamp.as_nanos();
+        let ts = if ts > 0 { ts } else { msg.publish_time };
+
+        if first_ts.is_none() {
+            first_ts = Some(ts);
+        }
+        last_ts = Some(ts);
+        count += 1;
+    }
+
+    match (first_ts, last_ts, count) {
+        (Some(first), Some(last), n) if n > 1 && last > first => Ok((last - first) / (n - 1)),
+        _ => Err(anyhow::anyhow!(
+            "unable to determine framerate for topic {topic} ({count} frame(s))"
+        )),
+    }
+}
+
 fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Result<()> {
     let format = detect_video_format(mapped, topic)?;
-    println!(
-        "Extracting {format} video from topic {topic} to {}",
-        output_dir.display()
-    );
+    let avg_duration_ns = get_average_frame_duration_ns(mapped, topic)?;
+    let fps = 1_000_000_000.0 / avg_duration_ns as f64;
+    println!("Extracting {format} video from topic {topic} ({fps:.1} fps)");
     gst::init()?;
 
     let safe_topic = topic.replace('/', "_");
@@ -245,7 +277,7 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
 
             let duration_ns = prev_ts
                 .map(|prev| ts.saturating_sub(prev).max(1))
-                .unwrap_or(1_000_000_000 / 30);
+                .unwrap_or(avg_duration_ns);
             buffer.set_pts(gst::ClockTime::from_nseconds(ts));
             buffer.set_duration(gst::ClockTime::from_nseconds(duration_ns));
             prev_ts = Some(ts);
