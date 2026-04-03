@@ -3,8 +3,7 @@ mod cli;
 
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
-    fs,
+    fmt, fs,
     path::Path,
 };
 
@@ -195,9 +194,7 @@ fn detect_video_format(mapped: &memmap2::Mmap, topic: &str) -> Result<VideoForma
         });
     }
 
-    Err(anyhow::anyhow!(
-        "no video messages found on topic {topic}"
-    ))
+    Err(anyhow::anyhow!("no video messages found on topic {topic}"))
 }
 
 fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Result<()> {
