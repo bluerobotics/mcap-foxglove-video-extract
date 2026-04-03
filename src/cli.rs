@@ -15,4 +15,8 @@ pub struct Cli {
     /// Output directory
     #[arg(long, default_value = ".")]
     pub output: PathBuf,
+
+    /// Space frames evenly using the average framerate instead of preserving original per-frame timestamps
+    #[arg(long)]
+    pub smooth: bool,
 }
