@@ -78,14 +78,14 @@ fn run() -> Result<()> {
                 format!("unable to create output dir {}", args.output.display())
             })?;
             for topic in topics {
-                extract_video(&mapped, &topic, &args.output)?;
+                extract_video(&mapped, &topic, &args.output, args.smooth)?;
             }
         }
         Some(topic) => {
             fs::create_dir_all(&args.output).with_context(|| {
                 format!("unable to create output dir {}", args.output.display())
             })?;
-            extract_video(&mapped, topic, &args.output)?;
+            extract_video(&mapped, topic, &args.output, args.smooth)?;
         }
     }
 
@@ -230,11 +230,22 @@ fn get_average_frame_duration_ns(mapped: &memmap2::Mmap, topic: &str) -> Result<
     }
 }
 
-fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Result<()> {
+fn extract_video(
+    mapped: &memmap2::Mmap,
+    topic: &str,
+    output_dir: &Path,
+    smooth: bool,
+) -> Result<()> {
     let format = detect_video_format(mapped, topic)?;
     let avg_duration_ns = get_average_frame_duration_ns(mapped, topic)?;
     let fps = 1_000_000_000.0 / avg_duration_ns as f64;
-    println!("Extracting {format} video from topic {topic} ({fps:.1} fps)");
+
+    if smooth {
+        println!("Extracting {format} video from topic {topic} (smooth, {fps:.1} fps)");
+    } else {
+        println!("Extracting {format} video from topic {topic} ({fps:.1} fps)");
+    }
+
     gst::init()?;
 
     let safe_topic = topic.replace('/', "_");
@@ -251,6 +262,7 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
         &[gst::MessageType::StateChanged],
     );
 
+    let mut first_ts: Option<u64> = None;
     let mut prev_ts: Option<u64> = None;
     let mut frame_count = 0usize;
 
@@ -270,17 +282,24 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
 
         let ts = video.timestamp.as_nanos();
         let ts = if ts > 0 { ts } else { msg.publish_time };
+        let base = *first_ts.get_or_insert(ts);
 
         let mut buffer = gst::Buffer::from_slice(video.data);
         {
             let buffer = buffer.get_mut().context("buffer not writable")?;
 
-            let duration_ns = prev_ts
-                .map(|prev| ts.saturating_sub(prev).max(1))
-                .unwrap_or(avg_duration_ns);
-            buffer.set_pts(gst::ClockTime::from_nseconds(ts));
-            buffer.set_duration(gst::ClockTime::from_nseconds(duration_ns));
-            prev_ts = Some(ts);
+            if smooth {
+                let pts_ns = base + (frame_count as u64) * avg_duration_ns;
+                buffer.set_pts(gst::ClockTime::from_nseconds(pts_ns));
+                buffer.set_duration(gst::ClockTime::from_nseconds(avg_duration_ns));
+            } else {
+                let duration_ns = prev_ts
+                    .map(|prev| ts.saturating_sub(prev).max(1))
+                    .unwrap_or(avg_duration_ns);
+                buffer.set_pts(gst::ClockTime::from_nseconds(ts));
+                buffer.set_duration(gst::ClockTime::from_nseconds(duration_ns));
+                prev_ts = Some(ts);
+            }
         }
 
         match appsrc.push_buffer(buffer) {
