@@ -240,7 +240,7 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
     let safe_topic = topic.replace('/', "_");
     let output_file = output_dir.join(format!("{safe_topic}.{}", format.file_extension()));
 
-    let (pipeline, appsrc) = build_pipeline(&output_file, format)?;
+    let (pipeline, appsrc) = build_pipeline(&output_file, format, avg_duration_ns)?;
     let bus = pipeline.bus().context("pipeline missing bus")?;
 
     pipeline
@@ -332,19 +332,21 @@ fn extract_video(mapped: &memmap2::Mmap, topic: &str, output_dir: &Path) -> Resu
 fn build_pipeline(
     output_path: &Path,
     format: VideoFormat,
+    avg_duration_ns: u64,
 ) -> Result<(gst::Pipeline, gst_app::AppSrc)> {
-    match format {
-        VideoFormat::H264 => build_pipeline_h264(output_path),
-        VideoFormat::H265 => build_pipeline_h265(output_path),
-    }
-}
+    let (media_type, parser_name) = match format {
+        VideoFormat::H264 => ("video/x-h264", "h264parse"),
+        VideoFormat::H265 => ("video/x-h265", "h265parse"),
+    };
 
-fn build_pipeline_h264(output_path: &Path) -> Result<(gst::Pipeline, gst_app::AppSrc)> {
     let pipeline = gst::Pipeline::new();
 
-    let caps = gst::Caps::builder("video/x-h264")
+    let caps = gst::Caps::builder(media_type)
         .field("stream-format", "byte-stream")
-        .field("framerate", gst::Fraction::new(30, 1))
+        .field(
+            "framerate",
+            gst::Fraction::new(1_000_000_000, avg_duration_ns as i32),
+        )
         .build();
 
     let appsrc = gst_app::AppSrc::builder()
@@ -355,9 +357,9 @@ fn build_pipeline_h264(output_path: &Path) -> Result<(gst::Pipeline, gst_app::Ap
         .format(gst::Format::Time)
         .build();
 
-    let h264parse = gst::ElementFactory::make("h264parse")
+    let parser = gst::ElementFactory::make(parser_name)
         .build()
-        .context("missing h264parse element")?;
+        .with_context(|| format!("missing {parser_name} element"))?;
     let mp4mux = gst::ElementFactory::make("mp4mux")
         .property("faststart", true)
         .build()
@@ -369,57 +371,13 @@ fn build_pipeline_h264(output_path: &Path) -> Result<(gst::Pipeline, gst_app::Ap
 
     pipeline.add_many([
         appsrc.upcast_ref::<gst::Element>(),
-        h264parse.as_ref(),
+        parser.as_ref(),
         mp4mux.as_ref(),
         filesink.as_ref(),
     ])?;
     gst::Element::link_many([
         appsrc.upcast_ref::<gst::Element>(),
-        h264parse.as_ref(),
-        mp4mux.as_ref(),
-        filesink.as_ref(),
-    ])?;
-
-    Ok((pipeline, appsrc))
-}
-
-fn build_pipeline_h265(output_path: &Path) -> Result<(gst::Pipeline, gst_app::AppSrc)> {
-    let pipeline = gst::Pipeline::new();
-
-    let caps = gst::Caps::builder("video/x-h265")
-        .field("stream-format", "byte-stream")
-        .field("framerate", gst::Fraction::new(30, 1))
-        .build();
-
-    let appsrc = gst_app::AppSrc::builder()
-        .name("src")
-        .caps(&caps)
-        .is_live(false)
-        .do_timestamp(false)
-        .format(gst::Format::Time)
-        .build();
-
-    let h265parse = gst::ElementFactory::make("h265parse")
-        .build()
-        .context("missing h265parse element")?;
-    let mp4mux = gst::ElementFactory::make("mp4mux")
-        .property("faststart", true)
-        .build()
-        .context("missing mp4mux element")?;
-    let filesink = gst::ElementFactory::make("filesink")
-        .property("location", output_path.to_string_lossy().to_string())
-        .build()
-        .context("missing filesink element")?;
-
-    pipeline.add_many([
-        appsrc.upcast_ref::<gst::Element>(),
-        h265parse.as_ref(),
-        mp4mux.as_ref(),
-        filesink.as_ref(),
-    ])?;
-    gst::Element::link_many([
-        appsrc.upcast_ref::<gst::Element>(),
-        h265parse.as_ref(),
+        parser.as_ref(),
         mp4mux.as_ref(),
         filesink.as_ref(),
     ])?;
