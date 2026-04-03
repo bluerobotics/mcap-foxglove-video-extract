@@ -319,10 +319,9 @@ fn build_pipeline_h264(output_path: &Path) -> Result<(gst::Pipeline, gst_app::Ap
         .name("src")
         .caps(&caps)
         .is_live(false)
-        .do_timestamp(true)
+        .do_timestamp(false)
         .format(gst::Format::Time)
         .build();
-    appsrc.set_do_timestamp(true);
 
     let h264parse = gst::ElementFactory::make("h264parse")
         .build()
@@ -364,10 +363,9 @@ fn build_pipeline_h265(output_path: &Path) -> Result<(gst::Pipeline, gst_app::Ap
         .name("src")
         .caps(&caps)
         .is_live(false)
-        .do_timestamp(true)
+        .do_timestamp(false)
         .format(gst::Format::Time)
         .build();
-    appsrc.set_do_timestamp(true);
 
     let h265parse = gst::ElementFactory::make("h265parse")
         .build()
